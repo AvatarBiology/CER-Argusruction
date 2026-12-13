@@ -1,7 +1,7 @@
 import { Context } from "@netlify/functions";
 
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
+const DEFAULT_GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -21,23 +21,35 @@ interface AnalysisResult {
   achievement_badge: string;
 }
 
-interface ModelSpec {
-  id: string;
-  supportsReasoning: boolean;
-}
-
 type ProviderResult =
   | { ok: true; data: AnalysisResult }
   | { ok: false; status: number; message: string; fatalAuth?: boolean };
 
-const DEFAULT_OPENROUTER_MODELS: ModelSpec[] = [
-  { id: "google/gemma-4-26b-a4b-it:free", supportsReasoning: true },
-  { id: "google/gemma-4-31b-it:free", supportsReasoning: true },
-  { id: "google/gemma-3-27b-it", supportsReasoning: false },
-  { id: "google/gemini-3.1-flash-lite", supportsReasoning: true },
-];
-
-const DEFAULT_GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-3.8-flash"];
+const RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    overall_score: { type: "INTEGER", description: "0-100 score" },
+    overall_comment: { type: "STRING", description: "Short summary comment" },
+    claim_score: { type: "INTEGER", description: "0-100 score for claim" },
+    claim_feedback: { type: "STRING", description: "Feedback for claim" },
+    evidence_score: { type: "INTEGER", description: "0-100 score for evidence" },
+    evidence_feedback: { type: "STRING", description: "Feedback for evidence" },
+    reasoning_score: { type: "INTEGER", description: "0-100 score for reasoning" },
+    reasoning_feedback: { type: "STRING", description: "Feedback for reasoning" },
+    achievement_badge: { type: "STRING", description: "Award badge name based on score" },
+  },
+  required: [
+    "overall_score",
+    "overall_comment",
+    "claim_score",
+    "claim_feedback",
+    "evidence_score",
+    "evidence_feedback",
+    "reasoning_score",
+    "reasoning_feedback",
+    "achievement_badge",
+  ],
+};
 
 const SYSTEM_INSTRUCTION = `
 你是一位經驗豐富且態度友善的高中生物科教師，同時也是科學探究與實作的專家。你的任務是批改學生提交的「科學論證 (CER)」作業，並協助學生釐清邏輯思維。
@@ -68,18 +80,7 @@ const SYSTEM_INSTRUCTION = `
     * 60-79分：結構正確，但推理較薄弱。
     * 60分以下：結構錯置、概念錯誤或未完成。
 
-請務必嚴格依照以下 JSON 格式回覆，不要包含額外的說明文字或 Markdown 標記：
-{
-  "overall_score": 數字,
-  "overall_comment": "字串",
-  "claim_score": 數字,
-  "claim_feedback": "字串",
-  "evidence_score": 數字,
-  "evidence_feedback": "字串",
-  "reasoning_score": 數字,
-  "reasoning_feedback": "字串",
-  "achievement_badge": "字串"
-}
+請務必嚴格依照 JSON 格式回覆，不要包含額外的說明文字或 Markdown 標記。
 `;
 
 function getEnv(name: string): string | undefined {
@@ -146,39 +147,32 @@ function parseAnalysisJson(rawText: string): AnalysisResult {
   };
 }
 
-async function callOpenRouterOnce(
+async function callGoogleGemini(
   apiKey: string,
   model: string,
   userPrompt: string,
-  options: { useJsonFormat: boolean; useReasoningLow: boolean; timeoutMs: number }
+  deadlineMs: number
 ): Promise<ProviderResult> {
-  const payload: Record<string, unknown> = {
-    model,
-    messages: [
-      { role: "system", content: SYSTEM_INSTRUCTION },
-      { role: "user", content: userPrompt },
-    ],
-  };
-
-  if (options.useJsonFormat) {
-    payload.response_format = { type: "json_object" };
-  }
-  if (options.useReasoningLow) {
-    payload.reasoning = { effort: "low" };
+  const remaining = deadlineMs - Date.now();
+  if (remaining < 1000) {
+    return { ok: false, status: 504, message: `${model}: 剩餘執行時間不足` };
   }
 
+  const url = `${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   let response: Response;
   try {
-    response = await fetch(OPENROUTER_URL, {
+    response = await fetch(url, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://avatarbiology-cer.netlify.app",
-        "X-Title": "CER Argument Builder",
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(options.timeoutMs),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: RESPONSE_SCHEMA,
+        },
+      }),
+      signal: AbortSignal.timeout(Math.min(remaining, 7000)),
     });
   } catch (err: any) {
     return {
@@ -188,37 +182,23 @@ async function callOpenRouterOnce(
     };
   }
 
-  const bodyText = await response.text();
-  let json: any;
-  try {
-    json = JSON.parse(bodyText);
-  } catch {
+  const json: any = await response.json().catch(() => null);
+  if (!response.ok || json?.error) {
+    const errMsg = json?.error?.message || `HTTP ${response.status} ${response.statusText}`;
     return {
       ok: false,
       status: response.status || 502,
-      message: `OpenRouter 回傳非 JSON (${response.status}): ${bodyText.slice(0, 200)}`,
-    };
-  }
-
-  if (!response.ok || json?.error) {
-    const errMsg =
-      json?.error?.message ||
-      json?.message ||
-      `HTTP ${response.status} ${response.statusText}`;
-    return {
-      ok: false,
-      status: response.status || json?.error?.code || 502,
       message: `${model}: ${errMsg}`,
-      fatalAuth: response.status === 401,
+      fatalAuth: response.status === 401 || response.status === 403,
     };
   }
 
-  const content = json?.choices?.[0]?.message?.content;
+  const content = json?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (typeof content !== "string" || !content.trim()) {
     return {
       ok: false,
       status: 502,
-      message: `${model}: OpenRouter 回傳空的 choices 內容`,
+      message: `${model}: Gemini 回傳內容為空`,
     };
   }
 
@@ -233,99 +213,6 @@ async function callOpenRouterOnce(
   }
 }
 
-async function callOpenRouter(
-  apiKey: string,
-  spec: ModelSpec,
-  userPrompt: string,
-  deadlineMs: number
-): Promise<ProviderResult> {
-  const remaining = deadlineMs - Date.now();
-  if (remaining < 1000) {
-    return { ok: false, status: 504, message: `${spec.id}: 剩餘執行時間不足` };
-  }
-  const first = await callOpenRouterOnce(apiKey, spec.id, userPrompt, {
-    useJsonFormat: true,
-    useReasoningLow: spec.supportsReasoning,
-    timeoutMs: Math.min(remaining, 6500),
-  });
-
-  // 部分供應商若不支援 response_format 或 reasoning 參數會回傳 400，改以純文字指示重試一次
-  const retryRemaining = deadlineMs - Date.now();
-  if (!first.ok && first.status === 400 && retryRemaining >= 1500) {
-    return callOpenRouterOnce(apiKey, spec.id, userPrompt, {
-      useJsonFormat: false,
-      useReasoningLow: false,
-      timeoutMs: Math.min(retryRemaining, 6500),
-    });
-  }
-
-  return first;
-}
-
-async function callGoogleGemini(
-  apiKey: string,
-  model: string,
-  userPrompt: string,
-  deadlineMs: number
-): Promise<ProviderResult> {
-  const remaining = deadlineMs - Date.now();
-  if (remaining < 1000) {
-    return { ok: false, status: 504, message: `Gemini (${model}): 剩餘執行時間不足` };
-  }
-  const url = `${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          responseMimeType: "application/json",
-        },
-      }),
-      signal: AbortSignal.timeout(Math.min(remaining, 6500)),
-    });
-  } catch (err: any) {
-    return {
-      ok: false,
-      status: 504,
-      message: `Gemini (${model}): 連線逾時或網路錯誤 (${err?.message || "fetch failed"})`,
-    };
-  }
-
-  const json: any = await response.json().catch(() => null);
-  if (!response.ok || json?.error) {
-    const errMsg = json?.error?.message || `HTTP ${response.status} ${response.statusText}`;
-    return {
-      ok: false,
-      status: response.status || 502,
-      message: `Gemini (${model}): ${errMsg}`,
-      fatalAuth: response.status === 401 || response.status === 403,
-    };
-  }
-
-  const content = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (typeof content !== "string" || !content.trim()) {
-    return {
-      ok: false,
-      status: 502,
-      message: `Gemini (${model}): 回傳內容為空`,
-    };
-  }
-
-  try {
-    return { ok: true, data: parseAnalysisJson(content) };
-  } catch (err: any) {
-    return {
-      ok: false,
-      status: 502,
-      message: `Gemini (${model}): ${err?.message || "JSON 解析失敗"}`,
-    };
-  }
-}
-
 export default async (req: Request, _context: Context) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -335,14 +222,12 @@ export default async (req: Request, _context: Context) => {
     return new Response("Method Not Allowed", { status: 405, headers: CORS_HEADERS });
   }
 
-  const openRouterKey = getEnv("OPENROUTER_API_KEY");
   const googleApiKey = getEnv("GOOGLE_API_KEY") || getEnv("GEMINI_API_KEY");
-
-  if (!openRouterKey && !googleApiKey) {
+  if (!googleApiKey) {
     return jsonResponse(
       {
         error: "伺服器設定錯誤",
-        details: "Netlify 環境變數未設定 OPENROUTER_API_KEY（或 GOOGLE_API_KEY）",
+        details: "Netlify 環境變數未設定 GOOGLE_API_KEY（或 GEMINI_API_KEY）",
       },
       500
     );
@@ -360,49 +245,29 @@ export default async (req: Request, _context: Context) => {
     }
 
     const userPrompt = `探究主題: ${topic || "未指定"}\n學生的作業:\n1. 主張: ${claim}\n2. 證據: ${evidence}\n3. 推理: ${reasoning}`;
+    const customModel = getEnv("GEMINI_MODEL");
+    const modelsToTry = customModel
+      ? [customModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== customModel)]
+      : DEFAULT_GEMINI_MODELS;
+
     const errors: string[] = [];
     const deadlineMs = Date.now() + 8500;
     let aiData: AnalysisResult | null = null;
 
-    if (openRouterKey) {
-      const customModel = getEnv("OPENROUTER_MODEL");
-      const modelsToTry: ModelSpec[] = customModel
-        ? [{ id: customModel, supportsReasoning: false }, ...DEFAULT_OPENROUTER_MODELS.filter((m) => m.id !== customModel)]
-        : DEFAULT_OPENROUTER_MODELS;
-
-      for (const spec of modelsToTry) {
-        if (Date.now() >= deadlineMs - 1000) break;
-        const result = await callOpenRouter(openRouterKey, spec, userPrompt, deadlineMs);
-        if (result.ok) {
-          aiData = result.data;
-          break;
-        }
-        errors.push(result.message);
-        if (result.fatalAuth) break;
+    for (const model of modelsToTry) {
+      if (Date.now() >= deadlineMs - 1000) break;
+      const result = await callGoogleGemini(googleApiKey, model, userPrompt, deadlineMs);
+      if (result.ok) {
+        aiData = result.data;
+        break;
       }
-    }
-
-    if (!aiData && googleApiKey) {
-      const customGeminiModel = getEnv("GEMINI_MODEL");
-      const geminiModels = customGeminiModel
-        ? [customGeminiModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== customGeminiModel)]
-        : DEFAULT_GEMINI_MODELS;
-
-      for (const model of geminiModels) {
-        if (Date.now() >= deadlineMs - 1000) break;
-        const result = await callGoogleGemini(googleApiKey, model, userPrompt, deadlineMs);
-        if (result.ok) {
-          aiData = result.data;
-          break;
-        }
-        errors.push(result.message);
-        if (result.fatalAuth) break;
-      }
+      errors.push(result.message);
+      if (result.fatalAuth) break;
     }
 
     if (!aiData) {
       const details = errors.join(" | ") || "AI 服務回應逾時，請稍後再試";
-      console.error("All AI providers failed:", details);
+      console.error("Gemini API failed:", details);
       return jsonResponse({ error: "分析失敗", details }, 502);
     }
 
