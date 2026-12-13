@@ -125,9 +125,9 @@ const InputScreen: React.FC<InputScreenProps> = ({
             </div>
             <div>
               <h1 className="text-base font-bold tracking-wide text-white sm:text-lg">
-                CER 科學論證工作坊
+                CER 科學論證互動平台
               </h1>
-              <p className="text-xs text-slate-400">高中生物探究與實作｜AI 老師引導批改</p>
+              <p className="text-xs text-slate-400">探究與實作課程｜AI 引導分析回饋</p>
             </div>
           </div>
 
@@ -182,7 +182,7 @@ const InputScreen: React.FC<InputScreenProps> = ({
                 className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-3 text-xs font-medium text-primary transition hover:bg-primary/20 active:scale-[0.98]"
               >
                 <span className="material-symbols-outlined text-sm">auto_fix_high</span>
-                載入生物範例
+                載入範例
               </button>
               {completedCount > 0 && (
                 <button
