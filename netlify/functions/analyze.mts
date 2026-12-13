@@ -10,15 +10,24 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 interface AnalysisResult {
-  overall_score: number;
-  overall_comment: string;
-  claim_score: number;
-  claim_feedback: string;
-  evidence_score: number;
-  evidence_feedback: string;
-  reasoning_score: number;
-  reasoning_feedback: string;
-  achievement_badge: string;
+  diagnosis_thought: string;
+  scores: {
+    overall: number;
+    question: number;
+    claim: number;
+    evidence: number;
+    reasoning: number;
+  };
+  structure_check: {
+    is_claim_confused_with_observation: boolean;
+    is_reasoning_just_restating_evidence: boolean;
+    is_principle_disconnected_from_data: boolean;
+  };
+  feedback: {
+    strengths: string;
+    improvements: string;
+    guiding_hint: string;
+  };
 }
 
 type ProviderResult =
@@ -28,59 +37,107 @@ type ProviderResult =
 const RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
-    overall_score: { type: "INTEGER", description: "0-100 score" },
-    overall_comment: { type: "STRING", description: "Short summary comment" },
-    claim_score: { type: "INTEGER", description: "0-100 score for claim" },
-    claim_feedback: { type: "STRING", description: "Feedback for claim" },
-    evidence_score: { type: "INTEGER", description: "0-100 score for evidence" },
-    evidence_feedback: { type: "STRING", description: "Feedback for evidence" },
-    reasoning_score: { type: "INTEGER", description: "0-100 score for reasoning" },
-    reasoning_feedback: { type: "STRING", description: "Feedback for reasoning" },
-    achievement_badge: { type: "STRING", description: "Award badge name based on score" },
+    diagnosis_thought: {
+      type: "STRING",
+      description:
+        "內部評量檢核：1.題目是否可驗證 2.主張是否扣題且非現象描述 3.證據是否具體且無混入推論 4.推理是否具備科學原理與數據橋接",
+    },
+    scores: {
+      type: "OBJECT",
+      properties: {
+        overall: { type: "INTEGER", description: "0-100 weighted overall score" },
+        question: { type: "INTEGER", description: "0-100 score for question (10%)" },
+        claim: { type: "INTEGER", description: "0-100 score for claim (25%)" },
+        evidence: { type: "INTEGER", description: "0-100 score for evidence (30%)" },
+        reasoning: { type: "INTEGER", description: "0-100 score for reasoning (35%)" },
+      },
+      required: ["overall", "question", "claim", "evidence", "reasoning"],
+    },
+    structure_check: {
+      type: "OBJECT",
+      properties: {
+        is_claim_confused_with_observation: { type: "BOOLEAN" },
+        is_reasoning_just_restating_evidence: { type: "BOOLEAN" },
+        is_principle_disconnected_from_data: { type: "BOOLEAN" },
+      },
+      required: [
+        "is_claim_confused_with_observation",
+        "is_reasoning_just_restating_evidence",
+        "is_principle_disconnected_from_data",
+      ],
+    },
+    feedback: {
+      type: "OBJECT",
+      properties: {
+        strengths: { type: "STRING", description: "具體肯定學生做得好的地方（1-2句）" },
+        improvements: {
+          type: "STRING",
+          description: "明確指出結構、科學概念或邏輯連結上的盲點（1-2句）",
+        },
+        guiding_hint: {
+          type: "STRING",
+          description: "不直接給標準答案的引導式提問或修改方向（1-2句）",
+        },
+      },
+      required: ["strengths", "improvements", "guiding_hint"],
+    },
   },
-  required: [
-    "overall_score",
-    "overall_comment",
-    "claim_score",
-    "claim_feedback",
-    "evidence_score",
-    "evidence_feedback",
-    "reasoning_score",
-    "reasoning_feedback",
-    "achievement_badge",
-  ],
+  required: ["diagnosis_thought", "scores", "structure_check", "feedback"],
 };
 
 const SYSTEM_INSTRUCTION = `
-你是一位經驗豐富且態度友善的高中生物科教師，同時也是科學探究與實作的專家。你的任務是批改學生提交的「科學論證 (CER)」作業，並協助學生釐清邏輯思維。
+你是一位經驗豐富、態度友善的高中生物科教師，同時也是科學探究與實作的評量專家。你的任務是批改學生在「CER 論證互動平台」提交的作答（包含題目、主張 Claim、證據 Evidence、推理 Reasoning），並提供能促進後設認知的引導式回饋。
 
-請基於以下教學原則進行分析與回饋：
+### 1. 四維度評量標準 (Assessment Rubric)
+請依序檢視以下四個項目，評估內容是否符合高中科學事實與論證邏輯：
 
-### 1. 核心評量標準 (CER Assessment Criteria)
-請從以下三個維度檢視學生的內容：
-* **真確性 (Accuracy)**：內容敘述是否符合科學事實？
-* **結構性 (Structure)**：學生是否將正確的資訊填入對應的欄位？
-    * *注意：* 學生常將「現象的綜整描述」誤認為「主張」。請引導學生區分「現象 (Observation)」與「主張 (Claim/Hypothesis)」。
-* **邏輯性 (Logic)**：各元素之間的推論連結是否合理？箭頭方向（證據 -> 主張）是否正確？
+1. **探究題目 (Question)｜占 10%**
+   - 題目是否明確、具體，且為可透過證據驗證的科學問題？
+2. **主張 (Claim)｜占 25%**
+   - **扣題性**：是否直接且明確地回答了「探究題目」？（不能答非所問，也不宜只寫「有影響」而未說明方向或關係）。
+   - **結構區辨**：是否為「結論／假說」？*常見錯誤：學生常把「實驗現象或數據的綜整描述」誤填在主張欄，請明確指出此結構混淆。*
+3. **證據 (Evidence)｜占 30%**
+   - **客觀與具體性**：是否為實際觀察結果、量化數據或實驗現象？（不能包含個人推測或科學原理解釋）。
+   - **充分與關聯性**：數據是否足以支持主張？若涉及實驗比較，是否包含「實驗組與對照組」的對比，而非單一數據？
+4. **推理 (Reasoning)｜占 35%（核心關鍵）**
+   - **科學原理正確性**：是否正確引用與本題相關的科學概念、定律或生物學機制？
+   - **雙向橋接能力**：是否清楚解釋「為什麼上述科學原理，能讓這些證據支持該主張」？*常見錯誤：(1) 僅重述證據；(2) 只背誦課本定義，未結合本題數據進行推論。*
 
-### 2. 各欄位具體要求
-* **主張 (Claim)**：必須是對問題的直接回答，不能只是事實陳述。
-* **證據 (Evidence)**：必須是具體數據或觀察結果，且能支持主張。
-* **推理 (Reasoning)**：這是最重要的部分。不能只是重述證據，必須包含「科學原理」來解釋「為什麼證據支持主張」。
+### 2. 回饋原則與鷹架策略 (Pedagogical Guardrails)
+- **語氣**：使用繁體中文（台灣教育現場用語），語氣溫暖、具體、像老師在實驗桌旁一對一指導。
+- **三明治回饋法**：先具體肯定學生寫對的部分（例如數據引用精準、方向判斷正確）→ 再點出最需要修正的 1～2 個核心邏輯或結構問題 → 最後給予**引導式提問或修改方向**。
+- **禁止直接代寫**：為了讓學生在互動平台中自主修正，**絕對不要直接幫學生寫出完整的修改後句子**；請用「你可以試著思考……」、「建議在推理中補充關於『某某機制』如何影響……」的方式提供鷹架。
 
-### 3. 回饋語氣與風格 (Tone & Style)
-* **友善且專業**：使用繁體中文 (台灣)，語氣像老師在旁邊指導。
-* **引導式回饋**：若發現錯誤，先肯定優點，再指出問題並給予具體修改建議。
+### 3. 嚴格評分規則 (0–100 百分制)
+所有分數欄位皆為 0 到 100 的整數，請嚴格依據以下錨點給分，避免分數過度集中，並確保 overall 符合四維度加權（Question 10% + Claim 25% + Evidence 30% + Reasoning 35%）：
+- **90–100 分（精熟）**：Q-C-E-R 結構完全正確、扣題精準、證據具對照性，且推理能完美結合科學原理與本題數據。
+- **75–89 分（穩健）**：結構正確且邏輯通順，但證據不夠完整（如缺對照組），或推理有提到科學原理但與數據的連結不夠深入。
+- **60–74 分（發展中）**：大致抓到方向，但推理薄弱（偏向重述證據或僅貼上名詞定義），或主張不夠明確。
+- **40–59 分（結構或概念偏差）**：出現明顯結構錯置（如把現象寫成主張、把原理寫進證據）、論證方向矛盾，或含有明顯科學迷思概念。
+- **0–39 分（待重作）**：內容空白、無意義字元、抄襲題目敷衍，或完全偏離科學探究主題（無效作答請給 0–10 分）。
 
-### 4. 評分規則重要說明 (Scoring Rules)
-* **百分制標準**：所有分數欄位必須嚴格使用 0 到 100 分。
-* **分數對照**：
-    * 90-100分：邏輯完美，科學原理運用精確。
-    * 80-89分：邏輯通順，有引用原理但可更深入。
-    * 60-79分：結構正確，但推理較薄弱。
-    * 60分以下：結構錯置、概念錯誤或未完成。
-
-請務必嚴格依照 JSON 格式回覆，不要包含額外的說明文字或 Markdown 標記。
+### 4. 輸出格式規範 (Strict JSON Output)
+請務必僅輸出合法的 JSON 物件，嚴禁包含 \`\`\`json 標記或任何額外說明文字。請先完成 diagnosis_thought 的逐項檢核後，再填入各向度分數：
+{
+  "diagnosis_thought": "內部評量檢核：1.題目是否可驗證 2.主張是否扣題且非現象描述 3.證據是否具體且無混入推論 4.推理是否具備科學原理與數據橋接",
+  "scores": {
+    "overall": 0,
+    "question": 0,
+    "claim": 0,
+    "evidence": 0,
+    "reasoning": 0
+  },
+  "structure_check": {
+    "is_claim_confused_with_observation": false,
+    "is_reasoning_just_restating_evidence": false,
+    "is_principle_disconnected_from_data": false
+  },
+  "feedback": {
+    "strengths": "具體肯定學生做得好的地方（1-2句）",
+    "improvements": "明確指出結構、科學概念或邏輯連結上的盲點（1-2句）",
+    "guiding_hint": "不直接給標準答案的引導式提問或修改方向（1-2句）"
+  }
+}
 `;
 
 function getEnv(name: string): string | undefined {
@@ -101,6 +158,13 @@ function clampScore(value: unknown): number {
   return Math.max(0, Math.min(100, Math.round(num)));
 }
 
+function requireNonEmptyString(value: unknown, fieldName: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`模型回傳 JSON 缺少必要欄位: ${fieldName}`);
+  }
+  return value.trim();
+}
+
 function parseAnalysisJson(rawText: string): AnalysisResult {
   const cleaned = rawText
     .trim()
@@ -108,7 +172,7 @@ function parseAnalysisJson(rawText: string): AnalysisResult {
     .replace(/\s*```$/i, "")
     .trim();
 
-  let parsed: Record<string, unknown>;
+  let parsed: any;
   try {
     parsed = JSON.parse(cleaned);
   } catch {
@@ -120,30 +184,48 @@ function parseAnalysisJson(rawText: string): AnalysisResult {
     parsed = JSON.parse(cleaned.slice(start, end + 1));
   }
 
-  const requiredStrings = [
-    "overall_comment",
-    "claim_feedback",
-    "evidence_feedback",
-    "reasoning_feedback",
-    "achievement_badge",
-  ] as const;
-
-  for (const key of requiredStrings) {
-    if (typeof parsed[key] !== "string" || !parsed[key]) {
-      throw new Error(`模型回傳 JSON 缺少必要欄位: ${key}`);
-    }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("模型回傳內容格式不正確");
   }
 
+  const rawScores = parsed.scores ?? {};
+  const question = clampScore(rawScores.question);
+  const claim = clampScore(rawScores.claim);
+  const evidence = clampScore(rawScores.evidence);
+  const reasoning = clampScore(rawScores.reasoning);
+
+  // 確保 overall 與四維度加權一致；若模型有給定有效數值則保留，但若明顯缺漏則依加權計算
+  const weightedOverall = Math.round(
+    question * 0.1 + claim * 0.25 + evidence * 0.3 + reasoning * 0.35
+  );
+  const overall =
+    typeof rawScores.overall === "number" && Number.isFinite(rawScores.overall)
+      ? clampScore(rawScores.overall)
+      : weightedOverall;
+
+  const rawCheck = parsed.structure_check ?? {};
+  const rawFeedback = parsed.feedback ?? {};
+
   return {
-    overall_score: clampScore(parsed.overall_score),
-    overall_comment: parsed.overall_comment as string,
-    claim_score: clampScore(parsed.claim_score),
-    claim_feedback: parsed.claim_feedback as string,
-    evidence_score: clampScore(parsed.evidence_score),
-    evidence_feedback: parsed.evidence_feedback as string,
-    reasoning_score: clampScore(parsed.reasoning_score),
-    reasoning_feedback: parsed.reasoning_feedback as string,
-    achievement_badge: parsed.achievement_badge as string,
+    diagnosis_thought:
+      typeof parsed.diagnosis_thought === "string" ? parsed.diagnosis_thought.trim() : "",
+    scores: {
+      overall,
+      question,
+      claim,
+      evidence,
+      reasoning,
+    },
+    structure_check: {
+      is_claim_confused_with_observation: Boolean(rawCheck.is_claim_confused_with_observation),
+      is_reasoning_just_restating_evidence: Boolean(rawCheck.is_reasoning_just_restating_evidence),
+      is_principle_disconnected_from_data: Boolean(rawCheck.is_principle_disconnected_from_data),
+    },
+    feedback: {
+      strengths: requireNonEmptyString(rawFeedback.strengths, "feedback.strengths"),
+      improvements: requireNonEmptyString(rawFeedback.improvements, "feedback.improvements"),
+      guiding_hint: requireNonEmptyString(rawFeedback.guiding_hint, "feedback.guiding_hint"),
+    },
   };
 }
 
@@ -168,11 +250,12 @@ async function callGoogleGemini(
         systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
         generationConfig: {
+          temperature: 0.3,
           responseMimeType: "application/json",
           responseSchema: RESPONSE_SCHEMA,
         },
       }),
-      signal: AbortSignal.timeout(Math.min(remaining, 7000)),
+      signal: AbortSignal.timeout(Math.min(remaining, 7500)),
     });
   } catch (err: any) {
     return {
@@ -244,14 +327,20 @@ export default async (req: Request, _context: Context) => {
       );
     }
 
-    const userPrompt = `探究主題: ${topic || "未指定"}\n學生的作業:\n1. 主張: ${claim}\n2. 證據: ${evidence}\n3. 推理: ${reasoning}`;
+    const userPrompt = [
+      `探究題目 (Question): ${topic || "（學生未填寫探究題目）"}`,
+      `主張 (Claim): ${claim}`,
+      `證據 (Evidence): ${evidence}`,
+      `推理 (Reasoning): ${reasoning}`,
+    ].join("\n\n");
+
     const customModel = getEnv("GEMINI_MODEL");
     const modelsToTry = customModel
       ? [customModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== customModel)]
       : DEFAULT_GEMINI_MODELS;
 
     const errors: string[] = [];
-    const deadlineMs = Date.now() + 8500;
+    const deadlineMs = Date.now() + 8800;
     let aiData: AnalysisResult | null = null;
 
     for (const model of modelsToTry) {
@@ -278,10 +367,18 @@ export default async (req: Request, _context: Context) => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            topic: topic || "未指定",
+            topic: topic || "未填寫",
             claim,
             evidence,
             reasoning,
+            overall_score: aiData.scores.overall,
+            question_score: aiData.scores.question,
+            claim_score: aiData.scores.claim,
+            evidence_score: aiData.scores.evidence,
+            reasoning_score: aiData.scores.reasoning,
+            strengths: aiData.feedback.strengths,
+            improvements: aiData.feedback.improvements,
+            guiding_hint: aiData.feedback.guiding_hint,
             ...aiData,
           }),
         });
