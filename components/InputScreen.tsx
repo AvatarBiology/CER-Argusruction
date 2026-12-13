@@ -304,7 +304,7 @@ const InputScreen: React.FC<InputScreenProps> = ({
 
         {/* Privacy Notice for High School Classrooms */}
         <p className="px-1 text-center text-xs leading-relaxed text-slate-500">
-          提醒：請勿在作答內容中填寫真實姓名、學號等個人隱私資料；送出後約需 2–5 秒進行 AI 四維度論證診斷。
+          提醒：送出後約需等待 3–5 秒進行 AI 四維度論證診斷。用量大時可能會分析遭拒，請等候1分鐘後再送出分析。
         </p>
       </main>
 
