@@ -6,6 +6,8 @@ import HistoryScreen from './components/HistoryScreen';
 import HistoryDetailScreen from './components/HistoryDetailScreen';
 import { analyzeArgument } from './services/geminiServices';
 
+const STORAGE_KEY = 'cer_history';
+
 const App: React.FC = () => {
   const [view, setView] = useState<ViewState>('INPUT');
   const [inputData, setInputData] = useState<CerInputData>({
@@ -15,82 +17,85 @@ const App: React.FC = () => {
     reasoning: '',
   });
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as HistoryItem[]) : [];
+    } catch (e) {
+      console.error('Failed to parse history', e);
+      return [];
+    }
+  });
   const [selectedHistoryItem, setSelectedHistoryItem] = useState<HistoryItem | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Load history from local storage on mount
   useEffect(() => {
-    const savedHistory = localStorage.getItem('cer_history');
-    if (savedHistory) {
-      try {
-        setHistory(JSON.parse(savedHistory));
-      } catch (e) {
-        console.error("Failed to parse history", e);
-      }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(history));
+    } catch (e) {
+      console.error('Failed to save history', e);
     }
-  }, []);
-
-  // Save history to local storage whenever it changes
-  useEffect(() => {
-    localStorage.setItem('cer_history', JSON.stringify(history));
   }, [history]);
+
+  useEffect(() => {
+    if ((view === 'FEEDBACK' && !analysisResult) || (view === 'DETAIL' && !selectedHistoryItem)) {
+      setView('INPUT');
+    }
+  }, [view, analysisResult, selectedHistoryItem]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [view]);
 
   const handleAnalyze = async () => {
     setIsAnalyzing(true);
+    setErrorMessage(null);
     try {
       const result = await analyzeArgument(inputData);
       setAnalysisResult(result);
-      
-      // Save to history immediately upon success
+
       const newHistoryItem: HistoryItem = {
-        id: Date.now().toString(), // Simple ID
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: Date.now(),
         input: { ...inputData },
-        result: result,
+        result,
       };
-      
-      setHistory(prev => [newHistoryItem, ...prev]);
+
+      setHistory((prev) => [newHistoryItem, ...prev]);
       setView('FEEDBACK');
     } catch (error) {
-      alert("分析失敗，請稍後再試。\n" + (error instanceof Error ? error.message : String(error)));
+      const message = error instanceof Error ? error.message : String(error);
+      setErrorMessage(message || '分析服務暫時無法使用，請稍後再試。');
     } finally {
       setIsAnalyzing(false);
     }
   };
 
-  const handleRevise = () => {
-    setView('INPUT');
-    // We keep the inputData as is, so the user can edit it.
+  const handleDeleteHistoryItem = (id: string) => {
+    setHistory((prev) => prev.filter((item) => item.id !== id));
+    if (selectedHistoryItem?.id === id) {
+      setSelectedHistoryItem(null);
+      setView('HISTORY');
+    }
   };
 
-  const handleGoToHistory = () => {
-    setView('HISTORY');
-  };
-
-  const handleSelectHistoryItem = (item: HistoryItem) => {
-    setSelectedHistoryItem(item);
-    setView('DETAIL');
-  };
-
-  const handleBackToHistory = () => {
+  const handleClearHistory = () => {
+    setHistory([]);
     setSelectedHistoryItem(null);
-    setView('HISTORY');
   };
 
-  const handleBackToInputFromHistory = () => {
-     setView('INPUT');
-  };
-
-  // Render Logic
   if (view === 'INPUT') {
     return (
       <InputScreen
         inputData={inputData}
         setInputData={setInputData}
         onAnalyze={handleAnalyze}
-        onGoToHistory={handleGoToHistory}
+        onGoToHistory={() => setView('HISTORY')}
         isAnalyzing={isAnalyzing}
+        historyCount={history.length}
+        errorMessage={errorMessage}
+        onDismissError={() => setErrorMessage(null)}
       />
     );
   }
@@ -100,8 +105,8 @@ const App: React.FC = () => {
       <FeedbackScreen
         result={analysisResult}
         inputData={inputData}
-        onRevise={handleRevise}
-        onGoToHistory={handleGoToHistory}
+        onRevise={() => setView('INPUT')}
+        onGoToHistory={() => setView('HISTORY')}
       />
     );
   }
@@ -110,8 +115,13 @@ const App: React.FC = () => {
     return (
       <HistoryScreen
         history={history}
-        onSelect={handleSelectHistoryItem}
-        onBack={handleBackToInputFromHistory}
+        onSelect={(item) => {
+          setSelectedHistoryItem(item);
+          setView('DETAIL');
+        }}
+        onDelete={handleDeleteHistoryItem}
+        onClearAll={handleClearHistory}
+        onBack={() => setView('INPUT')}
       />
     );
   }
@@ -120,19 +130,20 @@ const App: React.FC = () => {
     return (
       <HistoryDetailScreen
         item={selectedHistoryItem}
-        onBack={handleBackToHistory}
+        onBack={() => {
+          setSelectedHistoryItem(null);
+          setView('HISTORY');
+        }}
+        onUseAsDraft={(draft) => {
+          setInputData({ ...draft });
+          setSelectedHistoryItem(null);
+          setView('INPUT');
+        }}
       />
     );
   }
 
-  // Fallback (e.g. if analysisResult is null but view is FEEDBACK)
-  return (
-      <div className="flex h-screen w-full items-center justify-center bg-background-dark text-white">
-          <p>Loading...</p>
-          {/* Automatically redirect if stuck */}
-          {setTimeout(() => setView('INPUT'), 1000) && null}
-      </div>
-  );
+  return null;
 };
 
 export default App;

@@ -2,13 +2,13 @@
 <html lang="zh-TW" class="dark">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CER Argument Builder</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>CER 科學論證互動平台｜高中生物探究與實作</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Lexend:wght@300;400;500;700&family=Noto+Sans+TC:wght@300;400;500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <link
@@ -21,25 +21,30 @@
         theme: {
           extend: {
             colors: {
-              primary: '#13ecec',
-              'primary-hover': '#0fb5b5',
-              'background-light': '#f6f8f8',
-              'background-dark': '#102222',
-              'card-dark': '#1a3838',
-              'score-high': '#34c759',
-              'score-medium': '#ffcc00',
-              'score-low': '#ff3b30',
+              primary: '#22d3ee',
+              'primary-hover': '#06b6d4',
+              'background-dark': '#09131c',
+              'card-dark': '#111f2d',
+              'surface-dark': '#172a3a',
+              'score-high': '#34d399',
+              'score-medium': '#fbbf24',
+              'score-low': '#fb7185',
             },
             fontFamily: {
-              sans: ['Lexend', 'Noto Sans TC', 'sans-serif'],
+              sans: ['Lexend', 'Noto Sans TC', 'system-ui', 'sans-serif'],
             },
           },
         },
       };
     </script>
     <style>
+      html {
+        -webkit-tap-highlight-color: transparent;
+        scroll-behavior: smooth;
+      }
       body {
-        background-color: #102222;
+        background-color: #09131c;
+        color: #f1f5f9;
       }
       .material-symbols-outlined {
         font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
@@ -47,20 +52,11 @@
       .material-symbols-outlined.filled {
         font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
       }
+      .safe-bottom {
+        padding-bottom: max(1rem, env(safe-area-inset-bottom));
+      }
     </style>
-<script type="importmap">
-{
-  "imports": {
-    "react": "https://aistudiocdn.com/react@^19.2.1",
-    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.1/",
-    "react/": "https://aistudiocdn.com/react@^19.2.1/",
-    "@google/genai": "https://aistudiocdn.com/@google/genai@^1.31.0",
-    "vite": "https://aistudiocdn.com/vite@^7.2.6",
-    "@vitejs/plugin-react": "https://aistudiocdn.com/@vitejs/plugin-react@^5.1.1"
-  }
-}
-</script>
-</head>
+  </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/index.tsx"></script>
